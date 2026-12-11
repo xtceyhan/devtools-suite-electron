@@ -83,7 +83,7 @@ ipcMain.handle('fetch-wsdl', async (e, { url, username, password }) => {
   });
 });
 
-ipcMain.handle('mip-zip', async (e, { flowsJson, resourcesJson, timestamp, flowId }) => {
+ipcMain.handle('mip-zip', async (e, { flowsJson, resourcesJson, timestamp, flowId, postman }) => {
   const { dialog, BrowserWindow } = require('electron');
   const path = require('path');
   const fs   = require('fs');
@@ -195,7 +195,21 @@ ipcMain.handle('mip-zip', async (e, { flowsJson, resourcesJson, timestamp, flowI
 
     const zip = Buffer.concat([...localParts, ...centralParts, eocd]);
     fs.writeFileSync(result.filePath, zip);
-    return { success: true, path: result.filePath, zipBase64: zip.toString('base64') };
+
+    // İsteğe bağlı: Postman collection'ı ZIP ile aynı klasöre yaz.
+    // Dosya adı yalnızca ad olarak kullanılır (klasör bileşeni atılır) ve .json olmak zorunda.
+    let postmanPath = null, postmanError = null;
+    if (postman && typeof postman.content === 'string' && postman.name) {
+      try {
+        let name = path.basename(String(postman.name)).replace(/[<>:"|?*\x00-\x1f]/g, '_');
+        if (!name.toLowerCase().endsWith('.json')) name += '.json';
+        postmanPath = path.join(path.dirname(result.filePath), name);
+        fs.writeFileSync(postmanPath, postman.content, 'utf-8');
+      } catch (err) {
+        postmanPath = null; postmanError = err.message;
+      }
+    }
+    return { success: true, path: result.filePath, postmanPath, postmanError, zipBase64: zip.toString('base64') };
   } catch (err) {
     return { error: err.message };
   }

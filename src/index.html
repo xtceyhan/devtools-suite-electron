@@ -320,9 +320,12 @@
         </div>
 
         <div class="mip-field">
-          <label>Basic Auth Kullanıcı Adı (Resource) <span class="mip-req">*</span></label>
-          <input id="mip-authUser" placeholder="sap_qa_user" value="sap_qa_user" spellcheck="false"/>
-          <div class="mip-hint">MIP'te kayıtlı Basic Auth resource adı — test/canlı ortama göre değişir</div>
+          <label>Ortam <span class="mip-req">*</span></label>
+          <div class="env-seg" id="mip-env" role="radiogroup" aria-label="Ortam">
+            <button type="button" class="env-opt on" data-env="test" role="radio" aria-checked="true"><i class="ti ti-flask"></i>Test</button>
+            <button type="button" class="env-opt" data-env="prod" role="radio" aria-checked="false"><i class="ti ti-rocket"></i>Canlı</button>
+          </div>
+          <div class="mip-hint" id="mip-envHint"></div>
         </div>
 
         <!-- WSDL'den Endpoint Bul + Otomatik XSL -->
@@ -370,6 +373,23 @@
             <i class="ti ti-trash"></i>Temizle
           </button>
         </div>
+
+        <!-- Postman Collection -->
+        <div class="mip-section"><i class="ti ti-send"></i>Postman Collection</div>
+        <div style="display:flex;gap:8px">
+          <div class="mip-field" style="flex:1">
+            <label>Kullanıcı Adı</label>
+            <input id="pm-user" placeholder="MIP kullanıcısı" spellcheck="false" autocomplete="off"/>
+          </div>
+          <div class="mip-field" style="flex:1">
+            <label>Şifre</label>
+            <input id="pm-pass" type="password" placeholder="••••••••" autocomplete="off"/>
+          </div>
+        </div>
+        <div class="mip-hint" id="pm-urlPreview">URL: —</div>
+        <button class="btn" id="mip-postman" style="width:100%;justify-content:center">
+          <i class="ti ti-download"></i>Postman Collection İndir
+        </button>
 
       </div>
     </div>

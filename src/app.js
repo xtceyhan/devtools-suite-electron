@@ -1733,6 +1733,172 @@ const MIP = (() => {
     return JSON.stringify([res], null, 2);
   }
 
+  // ── ORTAM (Test / Canlı) ──
+  // Ortam seçimi hem SOAP node'unun Basic Auth resource adını hem de Postman
+  // collection'daki MIP adresini belirler.
+  const ENVS = {
+    test: { label: 'Test',  authUser: 'sap_qa_user',   base: 'https://miptest.yatas.com.tr/http' },
+    prod: { label: 'Canlı', authUser: 'erp_prod_user', base: 'https://mip.yatas.com.tr/http' },
+  };
+  let currentEnv = 'test';
+
+  function setEnv(env) {
+    currentEnv = ENVS[env] ? env : 'test';
+    document.querySelectorAll('#mip-env .env-opt').forEach(b => {
+      const on = b.dataset.env === currentEnv;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+    $('mip-envHint').innerHTML = `Basic Auth resource: <code>${ENVS[currentEnv].authUser}</code>`;
+    updateUrlPreview();
+  }
+
+  // REST Address'i ortamın /http adresinin devamına ekler: /Agent/Alotech/Ham → https://.../http/Agent/Alotech/Ham
+  function buildServiceUrl(restAddr, env = currentEnv) {
+    let p = (restAddr || '').trim();
+    if (!p) return '';
+    p = p.replace(/^\/*(http\/)?/i, '');   // baştaki / ve yanlışlıkla yazılmış "http/" önekini at
+    return `${ENVS[env].base}/${p}`;
+  }
+
+  function updateUrlPreview() {
+    const url = buildServiceUrl($('mip-restAddr').value);
+    $('pm-urlPreview').innerHTML = url ? `URL: <code>${url.replace(/</g, '&lt;')}</code>` : 'URL: —';
+  }
+
+  // ── XSL → İSTEK BODY'Sİ ──
+  // Akış: REST (JSON) → J2X Converter (root = xmlRootName) → XSLT → SOAP.
+  // Dolayısıyla servise gönderilecek JSON, XSL'in kaynak belgeden okuduğu yollardır.
+  // XSL'i gezip xsl:value-of / xsl:for-each select yollarından JSON iskeletini kurar;
+  // hem XSL Generator çıktısıyla hem elle yazılmış XSL'lerle çalışır.
+  function xslToRequestBody(xslText) {
+    const doc = new DOMParser().parseFromString(xslText, 'application/xml');
+    if (doc.querySelector('parsererror')) throw new Error('XSL geçerli bir XML değil');
+    const XSL_NS = 'http://www.w3.org/1999/XSL/Transform';
+    const tmpl = Array.from(doc.getElementsByTagNameNS(XSL_NS, 'template'))
+      .find(t => /^\/[^\/]/.test(t.getAttribute('match') || '')) ||
+      doc.getElementsByTagNameNS(XSL_NS, 'template')[0];
+    if (!tmpl) throw new Error('XSL içinde xsl:template bulunamadı');
+
+    // Sadece düz relatif yolları kabul et (fonksiyon, değişken, attribute, mutlak yol yok)
+    const splitPath = sel => {
+      sel = (sel || '').trim().replace(/^\.\//, '');
+      if (!sel || sel === '.' || !/^[\w.\-:]+(\/[\w.\-:]+)*$/.test(sel)) return null;
+      return sel.split('/').map(s => s.includes(':') ? s.split(':').pop() : s);
+    };
+
+    // obj içinde parts yolunu oluşturup son düğümü döndürür. Ara düğüm array ise ilk satıra iner.
+    const ensure = (obj, parts) => {
+      let cur = obj;
+      for (const k of parts) {
+        if (Array.isArray(cur)) { if (cur[0] == null || typeof cur[0] !== 'object') cur[0] = {}; cur = cur[0]; }
+        if (cur[k] == null || typeof cur[k] !== 'object') cur[k] = {};
+        cur = cur[k];
+      }
+      if (Array.isArray(cur)) { if (cur[0] == null || typeof cur[0] !== 'object') cur[0] = {}; cur = cur[0]; }
+      return cur;
+    };
+
+    // ctx: JSON'da mevcut context nesnesi; state.self: '.' okundu mu (for-each içinde)
+    function walk(el, ctx, state) {
+      for (const ch of Array.from(el.children)) {
+        if (ch.namespaceURI === XSL_NS && ch.localName === 'value-of') {
+          const sel = (ch.getAttribute('select') || '').trim();
+          if (sel === '.') { state.self = true; continue; }
+          const parts = splitPath(sel);
+          if (!parts) continue;
+          const parent = ensure(ctx, parts.slice(0, -1));
+          const last = parts[parts.length - 1];
+          if (!(last in parent)) parent[last] = '';
+        } else if (ch.namespaceURI === XSL_NS && ch.localName === 'for-each') {
+          const parts = splitPath(ch.getAttribute('select'));
+          if (!parts) { walk(ch, ctx, state); continue; }
+          const parent = ensure(ctx, parts.slice(0, -1));
+          const last = parts[parts.length - 1];
+          const row = {};
+          const st = { self: false };
+          walk(ch, row, st);
+          const hasFields = Object.keys(row).length > 0;
+          if (!Array.isArray(parent[last])) {
+            parent[last] = hasFields ? [row] : (st.self ? [''] : [row]);
+          } else if (hasFields && typeof parent[last][0] === 'object') {
+            Object.assign(parent[last][0], row);
+          }
+        } else {
+          walk(ch, ctx, state);   // literal çıktı elemanları, xsl:if, xsl:choose vb.
+        }
+      }
+    }
+
+    const body = {};
+    walk(tmpl, body, { self: false });
+    return body;
+  }
+
+  // Postman Collection v2.1
+  function buildPostmanCollection(cfg) {
+    const env = ENVS[cfg.env];
+    const url = buildServiceUrl(cfg.restAddr, cfg.env);
+    const u = new URL(url);
+    const name = `${cfg.flowId} (${env.label})`;
+    return {
+      info: {
+        _postman_id: (crypto.randomUUID && crypto.randomUUID()) || String(Date.now()),
+        name,
+        description: [cfg.flowDesc, `Package: ${cfg.packageId}`, `SOAP: ${cfg.soapUrl}`].filter(Boolean).join('\n'),
+        schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
+      },
+      item: [{
+        name: cfg.flowDesc || cfg.flowId,
+        request: {
+          auth: {
+            type: 'basic',
+            basic: [
+              { key: 'username', value: cfg.pmUser, type: 'string' },
+              { key: 'password', value: cfg.pmPass, type: 'string' },
+            ],
+          },
+          method: 'POST',
+          header: [{ key: 'Content-Type', value: 'application/json', type: 'text' }],
+          body: {
+            mode: 'raw',
+            raw: JSON.stringify(cfg.body, null, 4),
+            options: { raw: { language: 'json' } },
+          },
+          url: {
+            raw: url,
+            protocol: u.protocol.replace(':', ''),
+            host: u.hostname.split('.'),
+            path: u.pathname.split('/').filter(Boolean),
+          },
+        },
+        response: [],
+      }],
+    };
+  }
+
+  // Postman collection dosyasını (ad + içerik) hazırlar — ZIP butonu ve tek başına indirme ortak kullanır
+  function preparePostman() {
+    const body = xslToRequestBody($('mip-xsl').value);
+    const cfg = {
+      env:       currentEnv,
+      packageId: $('mip-packageId').value.trim(),
+      flowId:    $('mip-flowId').value.trim(),
+      flowDesc:  $('mip-flowDesc').value.trim(),
+      restAddr:  $('mip-restAddr').value.trim(),
+      soapUrl:   $('mip-soapUrl').value.trim(),
+      pmUser:    $('pm-user').value.trim(),
+      pmPass:    $('pm-pass').value,
+      body,
+    };
+    return {
+      name: `${cfg.flowId}_${currentEnv === 'prod' ? 'CANLI' : 'TEST'}.postman_collection.json`,
+      content: JSON.stringify(buildPostmanCollection(cfg), null, 2),
+      fieldCount: Object.keys(body).length,
+      hasCreds: !!(cfg.pmUser && cfg.pmPass),
+    };
+  }
+
   // Validasyon
   function validate() {
     const required = [
@@ -1740,7 +1906,6 @@ const MIP = (() => {
       ['mip-flowId',    'Flow ID'],
       ['mip-restAddr',  'REST Address'],
       ['mip-soapUrl',   'SOAP Endpoint URL'],
-      ['mip-authUser',  'Basic Auth Kullanıcı Adı'],
       ['mip-xslName',   'XSL Dosya Adı'],
     ];
     for (const [id, label] of required) {
@@ -1800,7 +1965,8 @@ const MIP = (() => {
   // Temizle
   $('mip-clear').onclick = () => {
     ['mip-packageId','mip-flowId','mip-flowDesc','mip-restAddr','mip-soapUrl','mip-xslName'].forEach(id => $(id).value = '');
-    $('mip-authUser').value = 'sap_qa_user';
+    setEnv('test');
+    $('pm-pass').value = '';
     $('mip-xsl').value = '';
     lineNums($('mip-xsl'), $('mip-xslNums'));
     $('mip-stInfo').textContent = '';
@@ -1818,7 +1984,7 @@ const MIP = (() => {
       flowDesc:    $('mip-flowDesc').value.trim(),
       restAddr:    $('mip-restAddr').value.trim(),
       soapUrl:     $('mip-soapUrl').value.trim(),
-      basicAuthResourceName: $('mip-authUser').value.trim(),
+      basicAuthResourceName: ENVS[currentEnv].authUser,
       xslName:     $('mip-xslName').value.trim(),
       xslContent,
       xmlRootName: parseXslRootName(xslContent) || $('mip-flowId').value.trim(),
@@ -1832,16 +1998,66 @@ const MIP = (() => {
     const flowsJson     = buildFlowsJson(cfg, ts);
     const resourcesJson = buildResourcesJson(cfg, ts);
 
-    const r = await window.api?.mipZip({ flowsJson, resourcesJson, timestamp: ts, flowId: cfg.flowId });
+    // Postman collection ZIP ile aynı klasöre yazılır; XSL'den body çıkarılamazsa ZIP yine oluşur
+    let pm = null, pmErr = null;
+    try { pm = preparePostman(); } catch (err) { pmErr = err.message; }
+
+    const r = await window.api?.mipZip({
+      flowsJson, resourcesJson, timestamp: ts, flowId: cfg.flowId,
+      postman: pm && { name: pm.name, content: pm.content },
+    });
     if (!r || r.canceled) { setStatus('İptal edildi'); return; }
     if (r.error) { setStatus('Hata: ' + r.error, 'err'); toast('✗ ' + r.error, 'var(--red)'); return; }
 
     const fname = r.path.split(/[\\/]/).pop();
-    setStatus('ZIP oluşturuldu ✓', 'ok');
-    toast('✓ ' + fname);
+    if (r.postmanPath) {
+      const note = pm.hasCreds ? '' : ' — Postman kullanıcı/şifre boş, auth Postman\'de girilmeli';
+      setStatus(`ZIP + Postman collection oluşturuldu ✓${note}`, pm.hasCreds ? 'ok' : '');
+      toast('✓ ' + fname + ' + ' + r.postmanPath.split(/[\\/]/).pop());
+    } else {
+      setStatus(`ZIP oluşturuldu ✓ — collection yazılamadı: ${pmErr || r.postmanError || 'bilinmeyen hata'}`, 'err');
+      toast('✓ ' + fname + ' (collection yazılamadı)');
+    }
 
   };
 
+  // ORTAM SEÇİMİ
+  document.querySelectorAll('#mip-env .env-opt').forEach(b => b.addEventListener('click', () => setEnv(b.dataset.env)));
+  $('mip-env').addEventListener('keydown', e => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    setEnv(currentEnv === 'test' ? 'prod' : 'test');
+    document.querySelector(`#mip-env .env-opt[data-env="${currentEnv}"]`).focus();
+  });
+  $('mip-restAddr').addEventListener('input', updateUrlPreview);
+
+  // Postman kullanıcı adı hatırlanır (şifre saklanmaz)
+  try { $('pm-user').value = localStorage.getItem('dts-pm-user') || ''; } catch {}
+  $('pm-user').addEventListener('change', () => { try { localStorage.setItem('dts-pm-user', $('pm-user').value.trim()); } catch {} });
+
+  // POSTMAN COLLECTION İNDİR (tek başına)
+  $('mip-postman').onclick = async () => {
+    for (const [id, label] of [['mip-flowId', 'Flow ID'], ['mip-restAddr', 'REST Address'], ['pm-user', 'Postman kullanıcı adı'], ['pm-pass', 'Postman şifresi']]) {
+      if (!$(id).value.trim()) { toast(`✗ ${label} boş olamaz`, 'var(--red)'); $(id).focus(); return; }
+    }
+    if (!$('mip-xsl').value.trim()) { toast('✗ XSL içeriği boş olamaz', 'var(--red)'); $('mip-xsl').focus(); return; }
+
+    let pm;
+    try { pm = preparePostman(); }
+    catch (err) { setStatus('Hata: ' + err.message, 'err'); toast('✗ ' + err.message, 'var(--red)'); return; }
+
+    const r = await window.api?.saveFile({
+      content: pm.content,
+      defaultName: pm.name,
+      filters: [{ name: 'Postman Collection', extensions: ['json'] }],
+    });
+    if (!r || r.canceled) { setStatus('İptal edildi'); return; }
+    if (r.error) { setStatus('Hata: ' + r.error, 'err'); toast('✗ ' + r.error, 'var(--red)'); return; }
+    setStatus(`Postman collection oluşturuldu ✓ (${pm.fieldCount} alan)`, 'ok');
+    toast('✓ ' + r.path.split(/[\\/]/).pop());
+  };
+
+  setEnv('test');
   lineNums($('mip-xsl'), $('mip-xslNums'));
   syncScroll($('mip-xsl'), $('mip-xslNums'));
 })();

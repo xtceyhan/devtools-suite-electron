@@ -20,7 +20,12 @@
       "build/icon.png"
     ],
     "publish": [
-      { "provider": "github", "owner": "xtceyhan", "repo": "devtools-suite-electron", "releaseType": "release" }
+      {
+        "provider": "github",
+        "owner": "xtceyhan",
+        "repo": "devtools-suite-electron",
+        "releaseType": "release"
+      }
     ],
     "win": {
       "target": "nsis",
@@ -45,5 +50,8 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.9"
+  },
+  "allowScripts": {
+    "electron@28.3.3": true
   }
 }
